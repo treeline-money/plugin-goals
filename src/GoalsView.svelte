@@ -400,8 +400,19 @@
     return sdk.currency.format(amount);
   }
 
+  // "2026-04-01" alone would be read as midnight in London: still March 31 in America.
+  function parseDate(value: string): Date {
+    return new Date(value.length === 10 ? `${value}T00:00:00` : value);
+  }
+
+  function today(): string {
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  }
+
   function formatDate(dateStr: string): string {
-    return new Date(dateStr).toLocaleDateString("en-US", {
+    return parseDate(dateStr).toLocaleDateString("en-US", {
       month: "short",
       day: "numeric",
       year: "numeric",
@@ -427,9 +438,7 @@
 
   function getDaysRemaining(goal: Goal): number | null {
     if (!goal.target_date) return null;
-    const target = new Date(goal.target_date);
-    const today = new Date();
-    const diff = target.getTime() - today.getTime();
+    const diff = parseDate(goal.target_date).getTime() - Date.now();
     return Math.ceil(diff / (1000 * 60 * 60 * 24));
   }
 
@@ -447,7 +456,7 @@
     if (days === null) return null;
 
     const totalDays =
-      (new Date(goal.target_date).getTime() -
+      (parseDate(goal.target_date).getTime() -
         new Date(goal.created_at).getTime()) /
       (1000 * 60 * 60 * 24);
     const elapsed = totalDays - days;
@@ -465,9 +474,8 @@
     let dataPoints: { date: string; balance: number }[] = [...history];
 
     // Add current balance as today if not already in history
-    const today = new Date().toISOString().split("T")[0];
-    if (dataPoints.length === 0 || dataPoints[dataPoints.length - 1].date !== today) {
-      dataPoints.push({ date: today, balance: current });
+    if (dataPoints.length === 0 || dataPoints[dataPoints.length - 1].date !== today()) {
+      dataPoints.push({ date: today(), balance: current });
     }
 
     // Also add creation point if we have no history
@@ -1251,10 +1259,10 @@
               <!-- X-axis labels (first and last date) -->
               {#if chartData.points.length >= 2}
                 <text x={chartData.points[0].x} y="145" text-anchor="middle" class="chart-label">
-                  {new Date(chartData.points[0].date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
+                  {parseDate(chartData.points[0].date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
                 </text>
                 <text x={chartData.points[chartData.points.length - 1].x} y="145" text-anchor="middle" class="chart-label">
-                  {new Date(chartData.points[chartData.points.length - 1].date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
+                  {parseDate(chartData.points[chartData.points.length - 1].date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
                 </text>
               {/if}
             </svg>
