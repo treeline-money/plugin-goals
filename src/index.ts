@@ -32,6 +32,12 @@ const migrations: PluginMigration[] = [
       ALTER TABLE plugin_goals.goals ADD COLUMN IF NOT EXISTS image_url VARCHAR;
     `,
   },
+  {
+    version: 3,
+    name: "add_currency",
+    // Empty as long as there's only one: then it's the one that everything has.
+    up: `ALTER TABLE plugin_goals.goals ADD COLUMN IF NOT EXISTS currency VARCHAR`,
+  },
 ];
 
 export const plugin: Plugin = {

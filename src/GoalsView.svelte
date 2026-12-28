@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { PluginSDK } from "@treeline-money/plugin-sdk";
   import type { Goal, Account, AccountAllocation } from "./types";
+  import { currencyName, currencyOfAccounts, loadCurrencies } from "./currencies";
 
   // Props from plugin SDK
   const { sdk }: { sdk: PluginSDK } = $props();
@@ -22,6 +23,7 @@
   // Data
   let goals = $state<Goal[]>([]);
   let accounts = $state<Account[]>([]);
+  let currencies = $state<string[]>([]);
   let goalBalances = $state<Map<string, number>>(new Map());
   let goalHistory = $state<Map<string, { date: string; balance: number }[]>>(new Map());
 
@@ -47,6 +49,8 @@
   let newGoalColor = $state("#3b82f6");
   let newGoalImageUrl = $state<string | null>(null);
   let newGoalAllocations = $state<FormAllocation[]>([]);
+  let chosenCurrency = $state<string | null>(null);
+  let newGoalCurrency = $derived(chosenCurrency ?? currencies[0]);
 
 
   // ============================================================================
@@ -58,6 +62,7 @@
     error = null;
     try {
       // Tables are created by migrations in index.ts - just load data
+      currencies = await loadCurrencies(sdk, "accounts", ["plugin_goals.goals"], decideCurrencies);
       await Promise.all([loadAccounts(), loadGoals()]);
       await calculateBalances();
       await loadGoalHistory();
@@ -69,6 +74,32 @@
     }
   }
 
+  // A goal from before is in the currency of the accounts that are saved in for it.
+  async function decideCurrencies() {
+    await loadGoals();
+    for (const goal of goals.filter((g) => !g.currency)) {
+      const ids = (goal.allocations ?? []).map((a) => a.account_id);
+      const currency = await currencyOfAccounts(sdk, ids);
+      if (currency) {
+        await sdk.execute(`UPDATE plugin_goals.goals SET currency = ? WHERE id = ?`, [currency, goal.id]);
+      }
+    }
+  }
+
+  function currencyOf(goal: Goal): string {
+    return goal.currency ?? currencies[0];
+  }
+
+  /** Accounts in another currency can't be added to what's saved. */
+  function accountsIn(currency: string): Account[] {
+    return currencies.length > 1 ? accounts.filter((a) => a.currency === currency) : accounts;
+  }
+
+  function counted(goal: Goal): AccountAllocation[] {
+    const own = accountsIn(currencyOf(goal));
+    return (goal.allocations ?? []).filter((alloc) => own.some((a) => a.account_id === alloc.account_id));
+  }
+
   async function loadAccounts() {
     // Get accounts with latest balance from snapshots
     // Uses a subquery to get the most recent snapshot per account
@@ -77,7 +108,8 @@
         a.account_id,
         COALESCE(a.nickname, a.name) as name,
         COALESCE(latest.balance, a.balance, 0) as balance,
-        a.account_type
+        a.account_type,
+        a.currency
       FROM accounts a
       LEFT JOIN (
         SELECT account_id, balance
@@ -96,13 +128,14 @@
       name: row[1] as string,
       balance: Number(row[2]) || 0,
       account_type: row[3] as string | null,
+      currency: row[4] as string,
     }));
   }
 
   async function loadGoals() {
     const result = await sdk.query<unknown[]>(`
       SELECT id, name, target_amount, target_date, allocations, starting_balance,
-             icon, color, image_url, active, completed, completed_at, created_at, updated_at
+             icon, color, image_url, active, completed, completed_at, created_at, updated_at, currency
       FROM plugin_goals.goals
       ORDER BY completed ASC, created_at DESC
     `);
@@ -122,6 +155,7 @@
       completed_at: row[11] as string | null,
       created_at: row[12] as string,
       updated_at: row[13] as string,
+      currency: row[14] as string | null,
     }));
   }
 
@@ -131,13 +165,14 @@
     const historyMap = new Map<string, { date: string; balance: number }[]>();
 
     for (const goal of goals) {
-      if (!goal.allocations || goal.allocations.length === 0) {
+      const allocations = counted(goal);
+      if (allocations.length === 0) {
         // Manual goals have no history
         continue;
       }
 
       // Get account IDs for this goal
-      const accountIds = goal.allocations.map(a => a.account_id);
+      const accountIds = allocations.map(a => a.account_id);
       const placeholders = accountIds.map(() => '?').join(',');
 
       // Query historical balances for these accounts
@@ -180,7 +215,7 @@
 
         // Calculate goal balance using running balances (carries forward missing accounts)
         let goalBalance = 0;
-        for (const alloc of goal.allocations) {
+        for (const alloc of allocations) {
           const accountBalance = runningBalances.get(alloc.account_id) || 0;
           if (alloc.allocation_type === 'percentage') {
             goalBalance += (accountBalance * alloc.allocation_value) / 100;
@@ -206,7 +241,7 @@
       if (goal.allocations && goal.allocations.length > 0) {
         // Sum allocated amounts from linked accounts
         let total = 0;
-        for (const alloc of goal.allocations) {
+        for (const alloc of counted(goal)) {
           const account = accounts.find((a) => a.account_id === alloc.account_id);
           if (account) {
             if (alloc.allocation_type === "percentage") {
@@ -248,8 +283,8 @@
 
     await sdk.execute(`
       INSERT INTO plugin_goals.goals
-        (id, name, target_amount, target_date, allocations, starting_balance, icon, color, image_url)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (id, name, target_amount, target_date, allocations, starting_balance, icon, color, image_url, currency)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `, [
       id,
       newGoalName,
@@ -259,7 +294,8 @@
       startingBalance,
       newGoalIcon || "🎯",
       newGoalColor || "#3b82f6",
-      newGoalImageUrl || null
+      newGoalImageUrl || null,
+      currencies.length > 1 ? newGoalCurrency : null
     ]);
 
     sdk.toast.success(`Goal "${newGoalName}" created!`);
@@ -284,6 +320,7 @@
         icon = ?,
         color = ?,
         image_url = ?,
+        currency = ?,
         updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
     `, [
@@ -295,6 +332,7 @@
       goal.icon,
       goal.color,
       goal.image_url || null,
+      goal.currency,
       goal.id
     ]);
 
@@ -349,14 +387,31 @@
     newGoalColor = "#3b82f6";
     newGoalImageUrl = null;
     newGoalAllocations = [];
+    chosenCurrency = null;
   }
 
+
+  function startEditing(goal: Goal) {
+    editingGoal = currencies.length > 1 ? { ...goal, allocations: counted(goal) } : { ...goal };
+  }
+
+  // The accounts that are in it can't have another currency.
+  function changeCurrency(currency: string) {
+    if (editingGoal) {
+      editingGoal.currency = currency;
+      editingGoal.allocations = counted(editingGoal);
+    } else {
+      chosenCurrency = currency;
+      const own = accountsIn(currency);
+      newGoalAllocations = newGoalAllocations.filter((alloc) => own.some((a) => a.account_id === alloc.account_id));
+    }
+  }
 
   function addAllocation() {
     if (accounts.length === 0) return;
     // Find first account not already allocated
     const usedIds = new Set(newGoalAllocations.map(a => a.account_id));
-    const available = accounts.find(a => !usedIds.has(a.account_id));
+    const available = accountsIn(newGoalCurrency).find(a => !usedIds.has(a.account_id));
     if (!available) {
       sdk.toast.warning("All accounts already allocated");
       return;
@@ -375,7 +430,7 @@
   function addEditAllocation(goal: Goal) {
     if (!goal.allocations) goal.allocations = [];
     const usedIds = new Set(goal.allocations.map(a => a.account_id));
-    const available = accounts.find(a => !usedIds.has(a.account_id));
+    const available = accountsIn(currencyOf(goal)).find(a => !usedIds.has(a.account_id));
     if (!available) {
       sdk.toast.warning("All accounts already allocated");
       return;
@@ -396,8 +451,8 @@
   // Helpers
   // ============================================================================
 
-  function formatCurrency(amount: number): string {
-    return sdk.currency.format(amount);
+  function formatCurrency(amount: number, currency: string): string {
+    return sdk.currency.format(amount, currency);
   }
 
   // "2026-04-01" alone would be read as midnight in London: still March 31 in America.
@@ -702,7 +757,7 @@
                 <div class="goal-actions">
                   <button
                     class="btn-icon"
-                    onclick={(e) => { e.stopPropagation(); editingGoal = { ...goal }; }}
+                    onclick={(e) => { e.stopPropagation(); startEditing(goal); }}
                     title="Edit"
                   >
                     <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -735,21 +790,21 @@
                   </div>
                 </div>
                 <div class="progress-labels">
-                  <span>{formatCurrency(current)}</span>
+                  <span>{formatCurrency(current, currencyOf(goal))}</span>
                   <span class="progress-percent">{progress.toFixed(0)}%</span>
-                  <span>{formatCurrency(goal.target_amount)}</span>
+                  <span>{formatCurrency(goal.target_amount, currencyOf(goal))}</span>
                 </div>
               </div>
 
               <div class="goal-stats">
                 <div class="stat">
                   <span class="stat-label">Remaining</span>
-                  <span class="stat-value">{formatCurrency(remaining)}</span>
+                  <span class="stat-value">{formatCurrency(remaining, currencyOf(goal))}</span>
                 </div>
                 {#if monthlyNeeded !== null}
                   <div class="stat">
                     <span class="stat-label">Monthly needed</span>
-                    <span class="stat-value">{formatCurrency(monthlyNeeded)}</span>
+                    <span class="stat-value">{formatCurrency(monthlyNeeded, currencyOf(goal))}</span>
                   </div>
                 {/if}
                 {#if goal.target_date && paceProjection}
@@ -767,10 +822,10 @@
                 {/if}
               </div>
 
-              {#if goal.allocations && goal.allocations.length > 0}
+              {#if counted(goal).length > 0}
                 <div class="goal-accounts">
                   <span class="accounts-label">Tracking:</span>
-                  {#each goal.allocations as alloc}
+                  {#each counted(goal) as alloc}
                     {@const account = accounts.find((a) => a.account_id === alloc.account_id)}
                     {#if account}
                       <span class="account-tag">
@@ -778,7 +833,7 @@
                         {#if alloc.allocation_type === "percentage"}
                           ({alloc.allocation_value}%)
                         {:else}
-                          ({formatCurrency(alloc.allocation_value)})
+                          ({formatCurrency(alloc.allocation_value, currencyOf(goal))})
                         {/if}
                       </span>
                     {/if}
@@ -811,7 +866,7 @@
                   <div class="completed-item">
                     <span class="goal-icon">{goal.icon}</span>
                     <span class="completed-name">{goal.name}</span>
-                    <span class="completed-amount">{formatCurrency(goal.target_amount)}</span>
+                    <span class="completed-amount">{formatCurrency(goal.target_amount, currencyOf(goal))}</span>
                     <span class="completed-date">
                       {goal.completed_at ? formatDate(goal.completed_at) : ""}
                     </span>
@@ -883,6 +938,17 @@
             />
           </label>
 
+          {#if currencies.length > 1}
+            <label class="form-label">
+              Currency
+              <select value={newGoalCurrency} onchange={(e) => changeCurrency(e.currentTarget.value)}>
+                {#each currencies as currency}
+                  <option value={currency}>{currencyName(currency)}</option>
+                {/each}
+              </select>
+            </label>
+          {/if}
+
           <label class="form-label">
             Target Amount
             <input
@@ -934,15 +1000,15 @@
               {#each newGoalAllocations as alloc, i}
                 <div class="allocation-row">
                   <select bind:value={alloc.account_id} class="allocation-account">
-                    {#each accounts as account}
+                    {#each accountsIn(newGoalCurrency) as account}
                       <option value={account.account_id}>
-                        {account.name} ({formatCurrency(account.balance)})
+                        {account.name} ({formatCurrency(account.balance, newGoalCurrency)})
                       </option>
                     {/each}
                   </select>
                   <select bind:value={alloc.allocation_type} class="allocation-type">
                     <option value="percentage">%</option>
-                    <option value="fixed">$</option>
+                    <option value="fixed">{sdk.currency.getSymbol(newGoalCurrency)}</option>
                   </select>
                   <input
                     type="number"
@@ -1023,6 +1089,17 @@
             <input type="text" bind:value={editingGoal.name} />
           </label>
 
+          {#if currencies.length > 1}
+            <label class="form-label">
+              Currency
+              <select value={currencyOf(editingGoal!)} onchange={(e) => changeCurrency(e.currentTarget.value)}>
+                {#each currencies as currency}
+                  <option value={currency}>{currencyName(currency)}</option>
+                {/each}
+              </select>
+            </label>
+          {/if}
+
           <label class="form-label">
             Target Amount
             <input
@@ -1072,15 +1149,15 @@
               {#each editingGoal.allocations as alloc, i}
                 <div class="allocation-row">
                   <select bind:value={alloc.account_id} class="allocation-account">
-                    {#each accounts as account}
+                    {#each accountsIn(currencyOf(editingGoal!)) as account}
                       <option value={account.account_id}>
-                        {account.name} ({formatCurrency(account.balance)})
+                        {account.name} ({formatCurrency(account.balance, currencyOf(editingGoal!))})
                       </option>
                     {/each}
                   </select>
                   <select bind:value={alloc.allocation_type} class="allocation-type">
                     <option value="percentage">%</option>
-                    <option value="fixed">$</option>
+                    <option value="fixed">{sdk.currency.getSymbol(currencyOf(editingGoal!))}</option>
                   </select>
                   <input
                     type="number"
@@ -1180,19 +1257,19 @@
           </div>
           <div class="progress-amounts">
             <div class="amount-current">
-              <span class="amount-value">{formatCurrency(current)}</span>
+              <span class="amount-value">{formatCurrency(current, currencyOf(selectedGoal))}</span>
               <span class="amount-label">saved</span>
             </div>
             <div class="amount-percent">{progress.toFixed(0)}%</div>
             <div class="amount-target">
-              <span class="amount-value">{formatCurrency(selectedGoal.target_amount)}</span>
+              <span class="amount-value">{formatCurrency(selectedGoal.target_amount, currencyOf(selectedGoal))}</span>
               <span class="amount-label">goal</span>
             </div>
           </div>
           <div class="detail-stats">
             <div class="stat">
               <span class="stat-label">Remaining</span>
-              <span class="stat-value">{formatCurrency(remaining)}</span>
+              <span class="stat-value">{formatCurrency(remaining, currencyOf(selectedGoal))}</span>
             </div>
             {#if paceProjection}
               <div class="stat">
@@ -1217,9 +1294,9 @@
               <line x1="50" y1="130" x2="390" y2="130" stroke="var(--border-primary)" stroke-width="1" />
 
               <!-- Y-axis labels -->
-              <text x="45" y="15" text-anchor="end" class="chart-label">{formatCurrency(chartData.maxY)}</text>
-              <text x="45" y="75" text-anchor="end" class="chart-label">{formatCurrency((chartData.maxY + chartData.minY) / 2)}</text>
-              <text x="45" y="132" text-anchor="end" class="chart-label">{formatCurrency(chartData.minY)}</text>
+              <text x="45" y="15" text-anchor="end" class="chart-label">{formatCurrency(chartData.maxY, currencyOf(selectedGoal))}</text>
+              <text x="45" y="75" text-anchor="end" class="chart-label">{formatCurrency((chartData.maxY + chartData.minY) / 2, currencyOf(selectedGoal))}</text>
+              <text x="45" y="132" text-anchor="end" class="chart-label">{formatCurrency(chartData.minY, currencyOf(selectedGoal))}</text>
 
               <!-- Target line -->
               <line
@@ -1275,11 +1352,11 @@
         </div>
 
         <!-- Linked accounts info -->
-        {#if selectedGoal.allocations && selectedGoal.allocations.length > 0}
+        {#if counted(selectedGoal).length > 0}
           <div class="detail-accounts">
             <h4>Linked Accounts</h4>
             <div class="account-list">
-              {#each selectedGoal.allocations as alloc}
+              {#each counted(selectedGoal) as alloc}
                 {@const account = accounts.find((a) => a.account_id === alloc.account_id)}
                 {#if account}
                   <div class="account-item">
@@ -1288,10 +1365,10 @@
                       {#if alloc.allocation_type === "percentage"}
                         {alloc.allocation_value}% of balance
                       {:else}
-                        {formatCurrency(alloc.allocation_value)} allocated
+                        {formatCurrency(alloc.allocation_value, currencyOf(selectedGoal))} allocated
                       {/if}
                     </span>
-                    <span class="account-balance">{formatCurrency(account.balance)}</span>
+                    <span class="account-balance">{formatCurrency(account.balance, currencyOf(selectedGoal))}</span>
                   </div>
                 {/if}
               {/each}
@@ -1702,6 +1779,7 @@
     width: 100px;
   }
 
+  .form-label select,
   .form-label input {
     padding: 8px;
     background: var(--bg-primary);
@@ -1711,6 +1789,7 @@
     font-size: 14px;
   }
 
+  .form-label select:focus,
   .form-label input:focus {
     outline: none;
     border-color: var(--accent-primary);

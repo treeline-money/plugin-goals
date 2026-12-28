@@ -18,6 +18,8 @@ export interface Goal {
   id: string;
   name: string;
   target_amount: number;
+  /** What it's saved in. Null as long as all accounts have the same one. */
+  currency: string | null;
   /** Optional deadline */
   target_date: string | null;
   /** Account allocations for this goal */
@@ -44,5 +46,6 @@ export interface Account {
   account_id: string;
   name: string;
   balance: number;
+  currency: string;
   account_type: string | null;
 }
