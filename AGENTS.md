@@ -38,9 +38,18 @@ CREATE TABLE IF NOT EXISTS plugin_goals.goals (
   completed BOOLEAN NOT NULL DEFAULT FALSE,
   completed_at TIMESTAMP,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  currency VARCHAR                               -- see below (migration 3)
 )
 ```
+
+### Currencies
+
+Accounts can have different currencies, and there are no exchange rates. So a goal has one
+currency, and only accounts in that one count (`src/currencies.ts`). The field for it is only
+there if there are several. `currency` is NULL as long as there's only one. When a second one shows up, every row without
+one gets the one of its accounts, or else the
+usual one, from Settings.
 
 ## SDK Import
 
