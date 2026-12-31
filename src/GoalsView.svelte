@@ -101,24 +101,20 @@
   }
 
   async function loadAccounts() {
-    // Get accounts with latest balance from snapshots
-    // Uses a subquery to get the most recent snapshot per account
+    // Each account with its latest balance. A bank that has nothing new sends the same
+    // balance with the same time again, so there can be many "latest" ones.
     const result = await sdk.query<unknown[]>(`
       SELECT
         a.account_id,
-        COALESCE(a.nickname, a.name) as name,
+        COALESCE(NULLIF(a.nickname, ''), a.name) as name,
         COALESCE(latest.balance, a.balance, 0) as balance,
         a.account_type,
         a.currency
       FROM accounts a
       LEFT JOIN (
         SELECT account_id, balance
-        FROM sys_balance_snapshots s1
-        WHERE snapshot_time = (
-          SELECT MAX(snapshot_time)
-          FROM sys_balance_snapshots s2
-          WHERE s2.account_id = s1.account_id
-        )
+        FROM sys_balance_snapshots
+        QUALIFY ROW_NUMBER() OVER (PARTITION BY account_id ORDER BY snapshot_time DESC, created_at DESC) = 1
       ) latest ON a.account_id = latest.account_id
       ORDER BY name
     `);
@@ -183,7 +179,7 @@
           balance
         FROM sys_balance_snapshots
         WHERE account_id IN (${placeholders})
-        ORDER BY snapshot_date
+        ORDER BY snapshot_time, created_at
       `, accountIds);
 
       // Group by date
