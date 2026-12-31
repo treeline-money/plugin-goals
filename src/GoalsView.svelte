@@ -1,6 +1,8 @@
 <script lang="ts">
   import type { PluginSDK } from "@treeline-money/plugin-sdk";
   import type { Goal, Account, AccountAllocation } from "./types";
+  import Ask from "./Ask.svelte";
+  import PictureField from "./PictureField.svelte";
   import { currencyName, currencyOfAccounts, loadCurrencies } from "./currencies";
 
   // Props from plugin SDK
@@ -17,7 +19,7 @@
   // State
   // ============================================================================
 
-  let loading = $state(true);
+  let loading = $state(true); // Only the first time: later, what's there stays until there's something new
   let error = $state<string | null>(null);
 
   // Data
@@ -30,7 +32,10 @@
   // UI state
   let showAddGoal = $state(false);
   let editingGoal = $state<Goal | null>(null);
-  let selectedGoal = $state<Goal | null>(null);
+  let selectedId = $state<string | null>(null);
+  let selectedGoal = $derived(goals.find((g) => g.id === selectedId) ?? null);
+  let deletingGoal = $state<Goal | null>(null);
+  let brokenPictures = $state(new Set<string>()); // Better no picture than a broken one
   let showCompleted = $state(false);
   let showCelebration = $state(false);
 
@@ -42,7 +47,7 @@
   }
 
   let newGoalName = $state("");
-  let newGoalTargetAmount = $state(0);
+  let newGoalTargetAmount = $state<number | null>(null);
   let newGoalTargetDate = $state<string | null>(null);
   let newGoalStartAmount = $state<number | null>(null);
   let newGoalIcon = $state("🎯");
@@ -58,20 +63,24 @@
   // ============================================================================
 
   async function initialize() {
-    loading = true;
     error = null;
     try {
       // Tables are created by migrations in index.ts - just load data
       currencies = await loadCurrencies(sdk, "accounts", ["plugin_goals.goals"], decideCurrencies);
-      await Promise.all([loadAccounts(), loadGoals()]);
-      await calculateBalances();
-      await loadGoalHistory();
+      await loadAccounts();
+      await reloadGoals();
     } catch (e) {
       error = e instanceof Error ? e.message : "Failed to initialize";
       console.error("Goals init error:", e);
     } finally {
       loading = false;
     }
+  }
+
+  async function reloadGoals() {
+    await loadGoals();
+    calculateBalances();
+    await loadGoalHistory();
   }
 
   // A goal from before is in the currency of the accounts that are saved in for it.
@@ -230,7 +239,7 @@
     goalHistory = historyMap;
   }
 
-  async function calculateBalances() {
+  function calculateBalances() {
     const balances = new Map<string, number>();
 
     for (const goal of goals) {
@@ -263,21 +272,32 @@
   // Goal CRUD
   // ============================================================================
 
-  async function createGoal() {
-    if (!newGoalName || !newGoalTargetAmount) {
-      sdk.toast.error("Name and target amount are required");
-      return;
+  function isComplete(name: string, target: number | null): boolean {
+    if (name?.trim() && target && target > 0) return true;
+    sdk.toast.error("A goal needs a name and a target amount");
+    return false;
+  }
+
+  // The database says no if something else is wrong.
+  async function save(what: string, change: () => Promise<unknown>): Promise<boolean> {
+    try {
+      await change();
+      await reloadGoals();
+      return true;
+    } catch (e) {
+      sdk.toast.error(what, e instanceof Error ? e.message : String(e));
+      return false;
     }
+  }
+
+  async function createGoal() {
+    if (!isComplete(newGoalName, newGoalTargetAmount)) return;
 
     const id = crypto.randomUUID();
-    const allocationsJson = newGoalAllocations.length > 0
-      ? JSON.stringify(newGoalAllocations)
-      : null;
-
     // Use user-specified start amount, or default to 0 if not set
     const startingBalance = newGoalStartAmount ?? 0;
 
-    await sdk.execute(`
+    const saved = await save("The goal couldn't be created", () => sdk.execute(`
       INSERT INTO plugin_goals.goals
         (id, name, target_amount, target_date, allocations, starting_balance, icon, color, image_url, currency)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -286,27 +306,27 @@
       newGoalName,
       newGoalTargetAmount,
       newGoalTargetDate,
-      allocationsJson ? JSON.stringify(newGoalAllocations) : null,
+      newGoalAllocations.length > 0 ? JSON.stringify(newGoalAllocations) : null,
       startingBalance,
       newGoalIcon || "🎯",
       newGoalColor || "#3b82f6",
       newGoalImageUrl || null,
       currencies.length > 1 ? newGoalCurrency : null
-    ]);
+    ]));
+    if (!saved) return;
 
     sdk.toast.success(`Goal "${newGoalName}" created!`);
     showAddGoal = false;
     resetForm();
-    await loadGoals();
-    await calculateBalances();
   }
 
   async function updateGoal(goal: Goal) {
+    if (!isComplete(goal.name, goal.target_amount)) return;
     const allocationsJson = goal.allocations
       ? JSON.stringify(goal.allocations)
       : null;
 
-    await sdk.execute(`
+    const saved = await save("The goal couldn't be saved", () => sdk.execute(`
       UPDATE plugin_goals.goals SET
         name = ?,
         target_amount = ?,
@@ -324,34 +344,36 @@
       goal.target_amount,
       goal.target_date || null,
       allocationsJson,
-      goal.starting_balance,
+      goal.starting_balance ?? 0,
       goal.icon,
       goal.color,
       goal.image_url || null,
       goal.currency,
       goal.id
-    ]);
+    ]));
+    if (!saved) return;
 
     sdk.toast.success("Goal updated");
     editingGoal = null;
-    await loadGoals();
-    await calculateBalances();
   }
 
-  async function deleteGoal(id: string) {
-    await sdk.execute(`DELETE FROM plugin_goals.goals WHERE id = ?`, [id]);
-    sdk.toast.success("Goal deleted");
-    await loadGoals();
+  async function deleteGoal(goal: Goal) {
+    deletingGoal = null;
+    const gone = await save("The goal couldn't be deleted", () =>
+      sdk.execute(`DELETE FROM plugin_goals.goals WHERE id = ?`, [goal.id]),
+    );
+    if (gone) sdk.toast.success(`Goal "${goal.name}" deleted`);
   }
 
   async function markComplete(goal: Goal) {
-    await sdk.execute(`
+    const saved = await save("The goal couldn't be completed", () => sdk.execute(`
       UPDATE plugin_goals.goals SET
         completed = TRUE,
         completed_at = CURRENT_TIMESTAMP,
         updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
-    `, [goal.id]);
+    `, [goal.id]));
+    if (!saved) return;
 
     // Trigger confetti celebration
     showCelebration = true;
@@ -360,23 +382,21 @@
     }, 3500);
 
     sdk.toast.success(`Goal "${goal.name}" completed!`);
-    await loadGoals();
   }
 
   async function reopenGoal(goal: Goal) {
-    await sdk.execute(`
+    await save("The goal couldn't be reopened", () => sdk.execute(`
       UPDATE plugin_goals.goals SET
         completed = FALSE,
         completed_at = NULL,
         updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
-    `, [goal.id]);
-    await loadGoals();
+    `, [goal.id]));
   }
 
   function resetForm() {
     newGoalName = "";
-    newGoalTargetAmount = 0;
+    newGoalTargetAmount = null;
     newGoalTargetDate = null;
     newGoalStartAmount = null;
     newGoalIcon = "🎯";
@@ -388,7 +408,9 @@
 
 
   function startEditing(goal: Goal) {
-    editingGoal = currencies.length > 1 ? { ...goal, allocations: counted(goal) } : { ...goal };
+    const own = currencies.length > 1 ? counted(goal) : goal.allocations;
+    // Copies, so that nothing has changed after Cancel
+    editingGoal = { ...goal, allocations: own?.map((alloc) => ({ ...alloc })) ?? null };
   }
 
   // The accounts that are in it can't have another currency.
@@ -470,16 +492,20 @@
     });
   }
 
+  // Without accounts, the amount is what's been saved so far, not where it started.
+  function getStart(goal: Goal): number {
+    return goal.allocations?.length ? goal.starting_balance : 0;
+  }
+
   function getProgress(goal: Goal): number {
-    const current = goalBalances.get(goal.id) || 0;
-    const saved = current - goal.starting_balance;
-    const needed = goal.target_amount - goal.starting_balance;
+    const saved = getCurrentAmount(goal) - getStart(goal);
+    const needed = goal.target_amount - getStart(goal);
     if (needed <= 0) return 100;
     return Math.min(100, Math.max(0, (saved / needed) * 100));
   }
 
   function getCurrentAmount(goal: Goal): number {
-    return goalBalances.get(goal.id) || goal.starting_balance;
+    return goalBalances.get(goal.id) ?? goal.starting_balance;
   }
 
   function getRemainingAmount(goal: Goal): number {
@@ -489,16 +515,21 @@
 
   function getDaysRemaining(goal: Goal): number | null {
     if (!goal.target_date) return null;
-    const diff = parseDate(goal.target_date).getTime() - Date.now();
-    return Math.ceil(diff / (1000 * 60 * 60 * 24));
+    const diff = parseDate(goal.target_date).getTime() - parseDate(today()).getTime();
+    return Math.round(diff / (1000 * 60 * 60 * 24)); // Not exact when the clocks change
+  }
+
+  function daysLeftText(days: number): string {
+    if (days < 0) return "Past due";
+    if (days === 0) return "Due today";
+    return days === 1 ? "1 day left" : `${days} days left`;
   }
 
   function getMonthlyNeeded(goal: Goal): number | null {
     const days = getDaysRemaining(goal);
     if (days === null || days <= 0) return null;
     const remaining = getRemainingAmount(goal);
-    const months = days / 30;
-    return remaining / months;
+    return remaining / Math.max(1, days / 30);
   }
 
   function isOnTrack(goal: Goal): boolean | null {
@@ -511,7 +542,7 @@
         new Date(goal.created_at).getTime()) /
       (1000 * 60 * 60 * 24);
     const elapsed = totalDays - days;
-    const expectedProgress = (elapsed / totalDays) * 100;
+    const expectedProgress = totalDays > 0 ? (elapsed / totalDays) * 100 : 100;
     const actualProgress = getProgress(goal);
 
     return actualProgress >= expectedProgress - 5; // 5% tolerance
@@ -533,7 +564,7 @@
     if (dataPoints.length === 1) {
       dataPoints.unshift({
         date: goal.created_at.split("T")[0],
-        balance: goal.starting_balance,
+        balance: getStart(goal),
       });
     }
 
@@ -563,7 +594,7 @@
     // Chart dimensions
     const width = 400;
     const height = 150;
-    const padding = { top: 10, right: 10, bottom: 20, left: 50 };
+    const padding = { top: 10, right: 30, bottom: 20, left: 50 };
     const chartWidth = width - padding.left - padding.right;
     const chartHeight = height - padding.top - padding.bottom;
 
@@ -639,7 +670,7 @@
 
     if (daysSinceCreation < 1) return null;
 
-    const progressMade = current - goal.starting_balance;
+    const progressMade = current - getStart(goal);
     if (progressMade <= 0) return null;
 
     const dailyRate = progressMade / daysSinceCreation;
@@ -669,6 +700,13 @@
     initialize();
   });
 
+  function handleKeyDown(e: KeyboardEvent) {
+    if (e.key !== "Escape" || deletingGoal) return;
+    if (showAddGoal) showAddGoal = false;
+    else if (editingGoal) editingGoal = null;
+    else selectedId = null;
+  }
+
   $effect(() => {
     const unsubscribe = sdk.onDataRefresh(() => {
       initialize();
@@ -676,6 +714,8 @@
     return unsubscribe;
   });
 </script>
+
+<svelte:window onkeydown={handleKeyDown} />
 
 <div class="view">
   <!-- Confetti celebration -->
@@ -726,12 +766,13 @@
             {@const onTrack = isOnTrack(goal)}
             {@const paceProjection = getPaceProjection(goal)}
             <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
-            <div class="goal-card" onclick={() => (selectedGoal = goal)}>
-              {#if goal.image_url}
+            <div class="goal-card" onclick={() => (selectedId = goal.id)}>
+              {#if goal.image_url && !brokenPictures.has(goal.image_url)}
                 <div class="goal-image">
                   <img
-                    src={goal.image_url.startsWith("/") ? `file://${goal.image_url}` : goal.image_url}
+                    src={goal.image_url}
                     alt={goal.name}
+                    onerror={() => (brokenPictures = new Set([...brokenPictures, goal.image_url!]))}
                   />
                 </div>
               {/if}
@@ -740,14 +781,8 @@
                 <span class="goal-icon">{goal.icon}</span>
                 <div class="goal-title">
                   <h3>{goal.name}</h3>
-                  {#if goal.target_date}
-                    <span class="goal-date">
-                      {#if daysLeft !== null && daysLeft > 0}
-                        {daysLeft} days left
-                      {:else if daysLeft !== null && daysLeft <= 0}
-                        Past due
-                      {/if}
-                    </span>
+                  {#if daysLeft !== null}
+                    <span class="goal-date">{daysLeftText(daysLeft)}</span>
                   {/if}
                 </div>
                 <div class="goal-actions">
@@ -762,7 +797,7 @@
                   </button>
                   <button
                     class="btn-icon"
-                    onclick={(e) => { e.stopPropagation(); deleteGoal(goal.id); }}
+                    onclick={(e) => { e.stopPropagation(); deletingGoal = goal; }}
                     title="Delete"
                   >
                     <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -838,7 +873,7 @@
               {/if}
 
               {#if progress >= 100}
-                <button class="btn success full-width" onclick={() => markComplete(goal)}>
+                <button class="btn success full-width" onclick={(e) => { e.stopPropagation(); markComplete(goal); }}>
                   Mark Complete
                 </button>
               {/if}
@@ -874,7 +909,7 @@
                     </button>
                     <button
                       class="btn text small danger"
-                      onclick={() => deleteGoal(goal.id)}
+                      onclick={() => (deletingGoal = goal)}
                     >
                       Delete
                     </button>
@@ -957,7 +992,7 @@
           </label>
 
           <label class="form-label">
-            Starting Amount (optional)
+            {newGoalAllocations.length > 0 ? "Starting Amount (optional)" : "Saved so far (optional)"}
             <input
               type="number"
               bind:value={newGoalStartAmount}
@@ -965,7 +1000,11 @@
               min="0"
               placeholder="0"
             />
-            <span class="form-hint">Progress is calculated from this starting point. Leave at 0 to count all current savings as progress.</span>
+            <span class="form-hint">
+              {newGoalAllocations.length > 0
+                ? "Progress is calculated from this starting point. Leave at 0 to count all current savings as progress."
+                : "Come back here to update it as you save. Or link an account below, and it goes by itself."}
+            </span>
           </label>
 
           <label class="form-label">
@@ -973,15 +1012,7 @@
             <input type="date" bind:value={newGoalTargetDate} />
           </label>
 
-          <label class="form-label">
-            Image (optional)
-            <input
-              type="text"
-              bind:value={newGoalImageUrl}
-              placeholder="https://... or /Users/.../image.jpg"
-            />
-            <span class="form-hint">URL or local file path</span>
-          </label>
+          <PictureField bind:value={newGoalImageUrl} onproblem={(message) => sdk.toast.error(message)} />
 
           <div class="allocations-section">
             <div class="allocations-header">
@@ -997,7 +1028,7 @@
                 <div class="allocation-row">
                   <select bind:value={alloc.account_id} class="allocation-account">
                     {#each accountsIn(newGoalCurrency) as account}
-                      <option value={account.account_id}>
+                      <option value={account.account_id} disabled={newGoalAllocations.some((a) => a !== alloc && a.account_id === account.account_id)}>
                         {account.name} ({formatCurrency(account.balance, newGoalCurrency)})
                       </option>
                     {/each}
@@ -1107,14 +1138,18 @@
           </label>
 
           <label class="form-label">
-            Starting Amount
+            {editingGoal.allocations?.length ? "Starting Amount" : "Saved so far"}
             <input
               type="number"
               bind:value={editingGoal.starting_balance}
               step="100"
               min="0"
             />
-            <span class="form-hint">Progress is calculated from this starting point. Set to 0 to count all current savings as progress.</span>
+            <span class="form-hint">
+              {editingGoal.allocations?.length
+                ? "Progress is calculated from this starting point. Set to 0 to count all current savings as progress."
+                : "Update this as you save. Or link an account below, and it goes by itself."}
+            </span>
           </label>
 
           <label class="form-label">
@@ -1122,15 +1157,7 @@
             <input type="date" bind:value={editingGoal.target_date} />
           </label>
 
-          <label class="form-label">
-            Image (optional)
-            <input
-              type="text"
-              bind:value={editingGoal.image_url}
-              placeholder="https://... or /Users/.../image.jpg"
-            />
-            <span class="form-hint">URL or local file path</span>
-          </label>
+          <PictureField bind:value={editingGoal.image_url} onproblem={(message) => sdk.toast.error(message)} />
 
           <div class="allocations-section">
             <div class="allocations-header">
@@ -1146,7 +1173,7 @@
                 <div class="allocation-row">
                   <select bind:value={alloc.account_id} class="allocation-account">
                     {#each accountsIn(currencyOf(editingGoal!)) as account}
-                      <option value={account.account_id}>
+                      <option value={account.account_id} disabled={editingGoal.allocations.some((a) => a !== alloc && a.account_id === account.account_id)}>
                         {account.name} ({formatCurrency(account.balance, currencyOf(editingGoal!))})
                       </option>
                     {/each}
@@ -1199,7 +1226,7 @@
     {@const hasHistory = chartData.points.length >= 2}
     {@const targetY = getTargetLineY(selectedGoal, chartData.minY, chartData.maxY)}
     <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
-    <div class="modal-backdrop" onclick={() => (selectedGoal = null)}>
+    <div class="modal-backdrop" onclick={() => (selectedId = null)}>
       <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
       <div class="modal detail-modal" onclick={(e) => e.stopPropagation()}>
         <!-- Header -->
@@ -1211,16 +1238,12 @@
               {#if selectedGoal.target_date}
                 <span class="goal-date">
                   Target: {formatDate(selectedGoal.target_date)}
-                  {#if daysLeft !== null && daysLeft > 0}
-                    ({daysLeft} days left)
-                  {:else if daysLeft !== null && daysLeft <= 0}
-                    (Past due)
-                  {/if}
+                  {#if daysLeft !== null}({daysLeftText(daysLeft)}){/if}
                 </span>
               {/if}
             </div>
           </div>
-          <button class="btn-icon close" onclick={() => (selectedGoal = null)} title="Close">
+          <button class="btn-icon close" onclick={() => (selectedId = null)} title="Close">
             <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <line x1="18" y1="6" x2="6" y2="18"></line>
               <line x1="6" y1="6" x2="18" y2="18"></line>
@@ -1229,10 +1252,10 @@
         </div>
 
         <!-- Image if present -->
-        {#if selectedGoal.image_url}
+        {#if selectedGoal.image_url && !brokenPictures.has(selectedGoal.image_url)}
           <div class="detail-image">
             <img
-              src={selectedGoal.image_url.startsWith("/") ? `file://${selectedGoal.image_url}` : selectedGoal.image_url}
+              src={selectedGoal.image_url}
               alt={selectedGoal.name}
             />
           </div>
@@ -1287,25 +1310,25 @@
             <svg viewBox="0 0 400 150" class="chart-svg">
               <!-- Grid lines -->
               <line x1="50" y1="10" x2="50" y2="130" stroke="var(--border-primary)" stroke-width="1" />
-              <line x1="50" y1="130" x2="390" y2="130" stroke="var(--border-primary)" stroke-width="1" />
+              <line x1="50" y1="130" x2="370" y2="130" stroke="var(--border-primary)" stroke-width="1" />
 
               <!-- Y-axis labels -->
-              <text x="45" y="15" text-anchor="end" class="chart-label">{formatCurrency(chartData.maxY, currencyOf(selectedGoal))}</text>
-              <text x="45" y="75" text-anchor="end" class="chart-label">{formatCurrency((chartData.maxY + chartData.minY) / 2, currencyOf(selectedGoal))}</text>
-              <text x="45" y="132" text-anchor="end" class="chart-label">{formatCurrency(chartData.minY, currencyOf(selectedGoal))}</text>
+              <text x="45" y="15" text-anchor="end" class="chart-label">{sdk.currency.formatCompact(chartData.maxY, currencyOf(selectedGoal))}</text>
+              <text x="45" y="75" text-anchor="end" class="chart-label">{sdk.currency.formatCompact((chartData.maxY + chartData.minY) / 2, currencyOf(selectedGoal))}</text>
+              <text x="45" y="132" text-anchor="end" class="chart-label">{sdk.currency.formatCompact(chartData.minY, currencyOf(selectedGoal))}</text>
 
               <!-- Target line -->
               <line
                 x1="50"
                 y1={targetY}
-                x2="390"
+                x2="370"
                 y2={targetY}
                 stroke="var(--accent-success)"
                 stroke-width="1"
                 stroke-dasharray="4,4"
                 opacity="0.6"
               />
-              <text x="392" y={targetY + 4} class="chart-label target">Goal</text>
+              <text x="374" y={targetY + 3} class="chart-label target">Goal</text>
 
               <!-- Balance line -->
               <path
@@ -1331,10 +1354,10 @@
 
               <!-- X-axis labels (first and last date) -->
               {#if chartData.points.length >= 2}
-                <text x={chartData.points[0].x} y="145" text-anchor="middle" class="chart-label">
+                <text x={chartData.points[0].x} y="145" text-anchor="start" class="chart-label">
                   {parseDate(chartData.points[0].date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
                 </text>
-                <text x={chartData.points[chartData.points.length - 1].x} y="145" text-anchor="middle" class="chart-label">
+                <text x={chartData.points[chartData.points.length - 1].x} y="145" text-anchor="end" class="chart-label">
                   {parseDate(chartData.points[chartData.points.length - 1].date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
                 </text>
               {/if}
@@ -1373,6 +1396,17 @@
         {/if}
       </div>
     </div>
+  {/if}
+
+  {#if deletingGoal}
+    {@const goal = deletingGoal}
+    <Ask
+      title="Delete this goal?"
+      message={`"${goal.name}" and what you set for it will be gone. Your accounts stay as they are.`}
+      action="Delete"
+      onyes={() => deleteGoal(goal)}
+      onno={() => (deletingGoal = null)}
+    />
   {/if}
 </div>
 
@@ -1682,7 +1716,7 @@
 
   .btn.primary {
     background: var(--accent-primary);
-    color: white;
+    color: var(--on-accent, white);
   }
 
   .btn.primary:hover {
@@ -1697,7 +1731,7 @@
 
   .btn.success {
     background: var(--accent-success);
-    color: white;
+    color: var(--on-success, white);
   }
 
   .btn.text {
