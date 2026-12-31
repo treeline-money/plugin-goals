@@ -19,7 +19,7 @@ A [Treeline](https://github.com/treeline-money/treeline) plugin for tracking sav
 3. **Track progress**: Balance is calculated automatically from linked accounts
 4. **Complete**: Mark as complete when reached, or reopen if needed
 
-Goals without linked accounts are tracked manually using the starting balance.
+Goals without linked accounts are tracked manually: edit the goal and update "Saved so far".
 
 ## Installation
 
