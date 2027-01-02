@@ -21,6 +21,20 @@ A [Treeline](https://github.com/treeline-money/treeline) plugin for tracking sav
 
 Goals without linked accounts are tracked manually: edit the goal and update "Saved so far".
 
+## Using It With an AI or `tl`
+
+Ask your AI something like "Add a goal for a trip to Japan, 6,000 by September". In a terminal:
+
+```bash
+tl goals save --name "Japan trip" --target 6000 --by 2027-09-01 --saved 1800
+tl goals save --name House --target 50000 --accounts '[{"account": "Savings", "percent": 50}]'
+tl goals progress
+tl goals save --name "Japan trip" --completed
+tl goals delete --name "Japan trip"
+```
+
+Only what you give changes. The page shows the same numbers.
+
 ## Installation
 
 ### From Community Plugins (Recommended)
@@ -44,6 +58,7 @@ git clone https://github.com/treeline-money/plugin-goals
 cd plugin-goals
 npm install
 npm run build
+npm test             # Needs Node 22.18 or newer, a build, and `tl`
 tl plugin install .
 ```
 

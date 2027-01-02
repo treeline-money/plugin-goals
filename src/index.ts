@@ -1,43 +1,16 @@
 import type { Plugin, PluginContext, PluginSDK, PluginMigration } from "@treeline-money/plugin-sdk";
 import GoalsView from "./GoalsView.svelte";
 import { mount, unmount } from "svelte";
+import createGoals from "../migrations/001_create_goals_table.sql?raw";
+import addImageUrl from "../migrations/002_add_image_url.sql?raw";
+import addCurrency from "../migrations/003_add_currency.sql?raw";
 
-// Database migrations - run in order by version when plugin loads
+// The same files that Treeline runs for `tl` and AIs. Both remember in the same table what has run.
 const migrations: PluginMigration[] = [
-  {
-    version: 1,
-    name: "create_goals_table",
-    up: `
-      CREATE TABLE IF NOT EXISTS plugin_goals.goals (
-        id VARCHAR PRIMARY KEY,
-        name VARCHAR NOT NULL,
-        target_amount DECIMAL(15,2) NOT NULL,
-        target_date DATE,
-        allocations JSON,
-        starting_balance DECIMAL(15,2) NOT NULL DEFAULT 0,
-        icon VARCHAR NOT NULL DEFAULT '🎯',
-        color VARCHAR NOT NULL DEFAULT '#3b82f6',
-        active BOOLEAN NOT NULL DEFAULT TRUE,
-        completed BOOLEAN NOT NULL DEFAULT FALSE,
-        completed_at TIMESTAMP,
-        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-      )
-    `,
-  },
-  {
-    version: 2,
-    name: "add_image_url",
-    up: `
-      ALTER TABLE plugin_goals.goals ADD COLUMN IF NOT EXISTS image_url VARCHAR;
-    `,
-  },
-  {
-    version: 3,
-    name: "add_currency",
-    // Empty as long as there's only one: then it's the one that everything has.
-    up: `ALTER TABLE plugin_goals.goals ADD COLUMN IF NOT EXISTS currency VARCHAR`,
-  },
+  { version: 1, name: "create_goals_table", up: createGoals },
+  { version: 2, name: "add_image_url", up: addImageUrl },
+  // Empty as long as there's only one: then it's the one that everything has.
+  { version: 3, name: "add_currency", up: addCurrency },
 ];
 
 export const plugin: Plugin = {

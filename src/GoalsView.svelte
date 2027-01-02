@@ -4,6 +4,8 @@
   import Ask from "./Ask.svelte";
   import PictureField from "./PictureField.svelte";
   import { currencyName, currencyOfAccounts, loadCurrencies } from "./currencies";
+  import { fill } from "./sql";
+  import progressSql from "../queries/progress.sql?raw";
 
   // Props from plugin SDK
   const { sdk }: { sdk: PluginSDK } = $props();
@@ -26,7 +28,12 @@
   let goals = $state<Goal[]>([]);
   let accounts = $state<Account[]>([]);
   let currencies = $state<string[]>([]);
-  let goalBalances = $state<Map<string, number>>(new Map());
+  /** From queries/progress.sql */
+  interface Progress {
+    id: string; saved: number; remaining: number; percent: number; days_left: number | null;
+    needed_a_month: number | null; reached_on: string | null; not_growing: boolean;
+  }
+  let progressOf = $state<Map<string, Progress>>(new Map());
   let goalHistory = $state<Map<string, { date: string; balance: number }[]>>(new Map());
 
   // UI state
@@ -79,7 +86,8 @@
 
   async function reloadGoals() {
     await loadGoals();
-    calculateBalances();
+    const rows = await sdk.sql<Progress & Record<string, unknown>>(...fill(progressSql, { today: today() }));
+    progressOf = new Map(rows.map((row) => [row.id, row]));
     await loadGoalHistory();
   }
 
@@ -239,34 +247,6 @@
     goalHistory = historyMap;
   }
 
-  function calculateBalances() {
-    const balances = new Map<string, number>();
-
-    for (const goal of goals) {
-      if (goal.allocations && goal.allocations.length > 0) {
-        // Sum allocated amounts from linked accounts
-        let total = 0;
-        for (const alloc of counted(goal)) {
-          const account = accounts.find((a) => a.account_id === alloc.account_id);
-          if (account) {
-            if (alloc.allocation_type === "percentage") {
-              // Percentage of account balance
-              total += (account.balance * alloc.allocation_value) / 100;
-            } else {
-              // Fixed amount (capped at account balance)
-              total += Math.min(alloc.allocation_value, account.balance);
-            }
-          }
-        }
-        balances.set(goal.id, total);
-      } else {
-        // No linked accounts - use starting balance (manual tracking)
-        balances.set(goal.id, goal.starting_balance);
-      }
-    }
-
-    goalBalances = balances;
-  }
 
   // ============================================================================
   // Goal CRUD
@@ -492,31 +472,26 @@
     });
   }
 
+
   // Without accounts, the amount is what's been saved so far, not where it started.
   function getStart(goal: Goal): number {
     return goal.allocations?.length ? goal.starting_balance : 0;
   }
 
   function getProgress(goal: Goal): number {
-    const saved = getCurrentAmount(goal) - getStart(goal);
-    const needed = goal.target_amount - getStart(goal);
-    if (needed <= 0) return 100;
-    return Math.min(100, Math.max(0, (saved / needed) * 100));
+    return progressOf.get(goal.id)?.percent ?? 0;
   }
 
   function getCurrentAmount(goal: Goal): number {
-    return goalBalances.get(goal.id) ?? goal.starting_balance;
+    return progressOf.get(goal.id)?.saved ?? goal.starting_balance;
   }
 
   function getRemainingAmount(goal: Goal): number {
-    const current = getCurrentAmount(goal);
-    return Math.max(0, goal.target_amount - current);
+    return progressOf.get(goal.id)?.remaining ?? 0;
   }
 
   function getDaysRemaining(goal: Goal): number | null {
-    if (!goal.target_date) return null;
-    const diff = parseDate(goal.target_date).getTime() - parseDate(today()).getTime();
-    return Math.round(diff / (1000 * 60 * 60 * 24)); // Not exact when the clocks change
+    return progressOf.get(goal.id)?.days_left ?? null;
   }
 
   function daysLeftText(days: number): string {
@@ -526,10 +501,7 @@
   }
 
   function getMonthlyNeeded(goal: Goal): number | null {
-    const days = getDaysRemaining(goal);
-    if (days === null || days <= 0) return null;
-    const remaining = getRemainingAmount(goal);
-    return remaining / Math.max(1, days / 30);
+    return progressOf.get(goal.id)?.needed_a_month ?? null;
   }
 
   function isOnTrack(goal: Goal): boolean | null {
@@ -633,58 +605,11 @@
   }
 
   function getPaceProjection(goal: Goal): string | null {
-    const history = goalHistory.get(goal.id) || [];
-    const current = getCurrentAmount(goal);
-
-    if (current >= goal.target_amount) return null;
-
-    // If we have history, use it for projection
-    if (history.length >= 2) {
-      const first = history[0];
-      const last = history[history.length - 1];
-      const daysBetween =
-        (new Date(last.date).getTime() - new Date(first.date).getTime()) /
-        (1000 * 60 * 60 * 24);
-
-      if (daysBetween >= 1) {
-        const balanceChange = last.balance - first.balance;
-        const dailyRate = balanceChange / daysBetween;
-
-        if (dailyRate > 0) {
-          const remaining = goal.target_amount - current;
-          const daysToGoal = remaining / dailyRate;
-          const projectedDate = new Date();
-          projectedDate.setDate(projectedDate.getDate() + daysToGoal);
-
-          return projectedDate.toLocaleDateString("en-US", {
-            month: "short",
-            year: "numeric",
-          });
-        }
-        // It isn't growing, so there's no day on which it gets there.
-        return "–";
-      }
-    }
-
-    // Fallback: calculate from goal creation to now
-    const daysSinceCreation =
-      (Date.now() - new Date(goal.created_at).getTime()) / (1000 * 60 * 60 * 24);
-
-    if (daysSinceCreation < 1) return null;
-
-    const progressMade = current - getStart(goal);
-    if (progressMade <= 0) return null;
-
-    const dailyRate = progressMade / daysSinceCreation;
-    const remaining = goal.target_amount - current;
-    const daysToGoal = remaining / dailyRate;
-    const projectedDate = new Date();
-    projectedDate.setDate(projectedDate.getDate() + daysToGoal);
-
-    return projectedDate.toLocaleDateString("en-US", {
-      month: "short",
-      year: "numeric",
-    });
+    const progress = progressOf.get(goal.id);
+    // It isn't growing, so there's no day on which it gets there.
+    if (progress?.not_growing) return "–";
+    if (!progress?.reached_on) return null;
+    return parseDate(progress.reached_on).toLocaleDateString("en-US", { month: "short", year: "numeric" });
   }
 
   // ============================================================================

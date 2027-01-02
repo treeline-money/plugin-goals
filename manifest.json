@@ -1,7 +1,7 @@
 {
   "id": "goals",
   "name": "Savings Goals",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "description": "Track savings goals like emergency funds, house down payments, and more",
   "author": "Treeline",
   "icon": "target",
@@ -12,5 +12,105 @@
       "sys_balance_snapshots"
     ],
     "schemaName": "plugin_goals"
+  },
+  "queries": {
+    "progress": {
+      "description": "How far along each goal is, and what it needs a month"
+    }
+  },
+  "commands": {
+    "save": {
+      "description": "Add or change a savings goal. Only what's given changes",
+      "then": "progress",
+      "params": {
+        "name": {
+          "type": "text",
+          "description": "If there's one with this name, it changes"
+        },
+        "new_name": {
+          "type": "text",
+          "optional": true,
+          "description": "To rename it"
+        },
+        "target": {
+          "type": "number",
+          "min": 0.01,
+          "optional": true,
+          "description": "Amount to save"
+        },
+        "by": {
+          "type": "date",
+          "optional": true,
+          "description": "When it should be reached"
+        },
+        "saved": {
+          "type": "number",
+          "optional": true,
+          "description": "Saved so far. With accounts, it's the balance to start counting from"
+        },
+        "accounts": {
+          "type": "list",
+          "optional": true,
+          "description": "Accounts that it counts, instead of what somebody keeps track of",
+          "fields": {
+            "account": {
+              "type": "text",
+              "description": "Its name"
+            },
+            "percent": {
+              "type": "number",
+              "min": 0,
+              "max": 100,
+              "optional": true,
+              "description": "Of the balance. Without percent and amount, all of it"
+            },
+            "amount": {
+              "type": "number",
+              "min": 0,
+              "optional": true,
+              "description": "Up to this much of the balance"
+            }
+          }
+        },
+        "completed": {
+          "type": "boolean",
+          "optional": true,
+          "description": "false opens it again"
+        },
+        "icon": {
+          "type": "text",
+          "optional": true,
+          "description": "An emoji"
+        },
+        "color": {
+          "type": "text",
+          "optional": true,
+          "description": "Like #3b82f6"
+        },
+        "picture": {
+          "type": "text",
+          "optional": true,
+          "description": "Address of a picture"
+        },
+        "currency": {
+          "type": "text",
+          "optional": true,
+          "description": "Only needed if the accounts have several"
+        },
+        "remove": {
+          "type": "list",
+          "optional": true,
+          "description": "What it shouldn't have anymore: by, accounts or picture"
+        }
+      }
+    },
+    "delete": {
+      "description": "Delete a goal",
+      "params": {
+        "name": {
+          "type": "text"
+        }
+      }
+    }
   }
 }

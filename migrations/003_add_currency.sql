@@ -1,0 +1,1 @@
+ALTER TABLE plugin_goals.goals ADD COLUMN IF NOT EXISTS currency VARCHAR

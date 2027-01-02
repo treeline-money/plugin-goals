@@ -17,7 +17,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           cache: 'npm'
 
       - name: Install dependencies
@@ -26,10 +26,25 @@ jobs:
       - name: Build plugin
         run: npm run build
 
+      # The tests use the plugin with the released `tl`, with a made-up database.
+      - name: Test
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get update && sudo apt-get install -y libdbus-1-3
+          gh release download --repo treeline-money/treeline --pattern tl-linux-x64 --dir "$RUNNER_TEMP"
+          chmod +x "$RUNNER_TEMP/tl-linux-x64"
+          TL_BINARY="$RUNNER_TEMP/tl-linux-x64" npm test
+
+      # Queries and commands for `tl` and AIs
+      - name: Pack the SQL files
+        run: zip -qr plugin.zip INSTRUCTIONS.md migrations queries commands
+
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
             manifest.json
             dist/index.js
+            plugin.zip
           generate_release_notes: true
