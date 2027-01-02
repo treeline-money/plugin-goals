@@ -661,6 +661,8 @@
             year: "numeric",
           });
         }
+        // It isn't growing, so there's no day on which it gets there.
+        return "–";
       }
     }
 
