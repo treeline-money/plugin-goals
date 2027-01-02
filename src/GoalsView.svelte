@@ -109,22 +109,6 @@
     return (goal.allocations ?? []).filter((alloc) => own.some((a) => a.account_id === alloc.account_id));
   }
 
-  // The same money can't count for two goals.
-  let countedTwice = $derived(
-    accounts.flatMap((account) => {
-      const parts = goals
-        .filter((goal) => !goal.completed)
-        .flatMap((goal) => counted(goal).filter((a) => a.account_id === account.account_id).map((a) => ({
-          goal: goal.name,
-          amount: a.allocation_type === "percentage" ? (account.balance * a.allocation_value) / 100 : Math.min(a.allocation_value, account.balance),
-        })));
-      const total = parts.reduce((sum, part) => sum + part.amount, 0);
-      if (parts.length < 2 || account.balance <= 0 || total < account.balance + 0.01) return [];
-      const names = parts.map((part) => part.goal);
-      return [{ account, total, goals: `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` }];
-    }),
-  );
-
   async function loadAccounts() {
     // Each account with its latest balance. A bank that has nothing new sends the same
     // balance with the same time again, so there can be many "latest" ones.
@@ -772,11 +756,6 @@
           </button>
         </div>
       {:else}
-        {#each countedTwice as { account, total, goals } (account.account_id)}
-          <p class="counted-twice">
-            {goals} together count {formatCurrency(total, account.currency)} from {account.name}, which only has {formatCurrency(account.balance, account.currency)}.
-          </p>
-        {/each}
         <div class="goals-grid">
           {#each activeGoals as goal}
             {@const progress = getProgress(goal)}
@@ -1432,15 +1411,6 @@
 </div>
 
 <style>
-  .counted-twice {
-    margin: 0 0 16px;
-    padding: 10px 14px;
-    border: 1px solid var(--accent-warning);
-    border-radius: 6px;
-    color: var(--text-primary);
-    font-size: 13px;
-  }
-
   .view {
     height: 100%;
     display: flex;
